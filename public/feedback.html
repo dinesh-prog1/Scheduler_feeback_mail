@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Service Feedback</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <style>
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      background: #eaf4ff;
+      margin: 0;
+      padding: 40px;
+    }
+
+    .container {
+      max-width: 720px;
+      margin: auto;
+      background: #ffffff;
+      padding: 30px;
+      border-radius: 12px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+    }
+
+    h1 {
+      margin-top: 0;
+      color: #0b5ed7;
+      text-align: center;
+    }
+
+    .subtitle {
+      text-align: center;
+      color: #555;
+      margin-bottom: 30px;
+    }
+
+    .service-card {
+      border: 1px solid #d6e9ff;
+      border-radius: 10px;
+      padding: 20px;
+      margin-bottom: 20px;
+      background: #f5faff;
+    }
+
+    .service-card h3 {
+      margin-top: 0;
+      color: #0b5ed7;
+    }
+
+    .rating-group {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .rating-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 2px solid #9ec5fe;
+      background: white;
+      color: #0b5ed7;
+      font-size: 16px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    .rating-btn.active {
+      background: #0b5ed7;
+      color: #ffffff;
+      border-color: #0b5ed7;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 90px;
+      padding: 10px;
+      border-radius: 6px;
+      border: 1px solid #cfe2ff;
+      resize: vertical;
+      font-size: 14px;
+    }
+
+    textarea:focus {
+      outline: none;
+      border-color: #0b5ed7;
+    }
+
+    .submit-btn {
+      width: 100%;
+      margin-top: 25px;
+      padding: 14px;
+      background: #0b5ed7;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    .submit-btn:hover {
+      background: #094db1;
+    }
+
+    .success {
+      text-align: center;
+      padding: 20px;
+      background: #d1e7dd;
+      color: #0f5132;
+      border-radius: 8px;
+      font-size: 16px;
+      font-weight: bold;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="container">
+    <h1>Service Feedback</h1>
+    <p class="subtitle">Your feedback helps us improve our services</p>
+
+    <div id="services"></div>
+
+    <button class="submit-btn" id="submitBtn">Submit All Feedback</button>
+  </div>
+
+  <script>
+const fid = new URLSearchParams(window.location.search).get("fid");
+const servicesDiv = document.getElementById("services");
+const submitBtn = document.getElementById("submitBtn");
+
+const servicesConfigMap = {
+  "WhatsApp": { key: "whatsapp", name: "WhatsApp Services" },
+  "Punch": { key: "punch", name: "Punchin/Punchout Services" },
+  "CompanyFeed": { key: "feed", name: "Company Feed Services" },
+  "Payroll": { key: "payroll", name: "Payroll Service" }
+};
+
+let activeServices = [];
+
+async function loadServices() {
+  try {
+    const res = await fetch(`/feedback/${fid}/items`);
+    if (!res.ok) throw new Error("Failed to load services");
+    const items = await res.json();
+    
+    if (!items || items.length === 0) {
+        servicesDiv.innerHTML = "<p style='color:#666;'>No pending services to rate at this time.</p>";
+        submitBtn.style.display = "none";
+        return;
+    }
+
+    items.forEach(item => {
+      const config = servicesConfigMap[item.service];
+      if (!config) {
+        console.log("Skipping unknown service:", item.service);
+        return;
+      }
+      
+      activeServices.push(config.key);
+
+      const div = document.createElement("div");
+      div.className = "service-card";
+      div.dataset.key = config.key;
+
+      div.innerHTML = `
+        <h3>${config.name}</h3>
+        <div class="rating-group">
+          ${[1,2,3,4,5].map(n =>
+            `<button class="rating-btn" data-rating="${n}">${n}</button>`
+          ).join("")}
+        </div>
+        <textarea id="${config.key}_comment" placeholder="Share your experience with ${config.name}..."></textarea>
+      `;
+
+      servicesDiv.appendChild(div);
+
+      const btns = div.querySelectorAll(".rating-btn");
+      btns.forEach(b => {
+        b.onclick = () => {
+          btns.forEach(x => x.classList.remove("active"));
+          b.classList.add("active");
+        };
+      });
+    });
+    
+    if (activeServices.length === 0) {
+      servicesDiv.innerHTML = "<p style='color:#666;'>No valid services found to rate.</p>";
+      submitBtn.style.display = "none";
+    }
+  } catch (err) {
+    servicesDiv.innerHTML = `<p style="color:red;">Error loading services: ${err.message}</p>`;
+    submitBtn.style.display = "none";
+  }
+}
+
+submitBtn.onclick = async () => {
+  const payload = {};
+  let allRated = true;
+
+  for (const key of activeServices) {
+    const card = document.querySelector(`.service-card[data-key="${key}"]`);
+    const ratingBtn = card.querySelector(".rating-btn.active");
+    const comment = document.getElementById(`${key}_comment`).value;
+
+    if (!ratingBtn) {
+      allRated = false;
+      break;
+    }
+
+    payload[`${key}_rating`] = Number(ratingBtn.dataset.rating);
+    payload[`${key}_comment`] = comment;
+  }
+
+  if (!allRated) {
+    alert("Please rate all visible services.");
+    return;
+  }
+
+  submitBtn.disabled = true;
+  submitBtn.style.opacity = "0.6";
+  submitBtn.textContent = "Submitting...";
+
+  try {
+    const res = await fetch(`/feedback/${fid}/multi-response`, {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(payload)
+    });
+
+    if (!res.ok) {
+      const errorData = await res.json();
+      throw new Error(errorData.error || "Failed to submit feedback");
+    }
+
+    document.querySelector(".container").innerHTML =
+      `<div class="success">Thank you! Your feedback has been submitted.</div>`;
+  } catch (err) {
+    alert(`Error: ${err.message}`);
+    submitBtn.disabled = false;
+    submitBtn.style.opacity = "1";
+    submitBtn.textContent = "Submit All Feedback";
+  }
+}
+
+loadServices();
+</script>
+
+</body>
+</html>

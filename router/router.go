@@ -1,36 +1,29 @@
 package router
 
 import (
+	"net/http"
+
 	"schedulaer_employee/auth"
 	"schedulaer_employee/controller"
 	"schedulaer_employee/middleware"
-
-	"github.com/gin-gonic/gin"
 )
 
-func New(h *controller.Handler, authService auth.TokenService) *gin.Engine {
-	r := gin.Default()
+func New(h *controller.Handler, authService auth.TokenService) http.Handler {
+	mux := http.NewServeMux()
 
 	// Login endpoint
-	r.POST("/login", h.Login)
+	mux.HandleFunc("POST /login", h.Login)
 
-	// Admin routes group
-	admin := r.Group("/admin")
-	admin.Use(middleware.JWTAuth(authService))
-	{
-		admin.GET("/responses", h.ListResponses)
-		admin.POST("/followups", h.CreateFollowup)
-		admin.PATCH("/followups/:id", h.PauseFollowup)
-		admin.GET("/feedback_responses", h.ListFeedbackResponses)
-	}
+	// Admin routes with JWT auth middleware
+	mux.HandleFunc("GET /admin/responses", middleware.JWTAuth(authService)(h.ListResponses))
+	mux.HandleFunc("POST /admin/followups", middleware.JWTAuth(authService)(h.CreateFollowup))
+	mux.HandleFunc("PATCH /admin/followups/{id}", middleware.JWTAuth(authService)(h.PauseFollowup))
+	mux.HandleFunc("GET /admin/feedback_responses", middleware.JWTAuth(authService)(h.ListFeedbackResponses))
 
 	// Feedback routes
-	feedback := r.Group("/feedback")
-	{
-		feedback.GET("/:id", h.GetFeedbackForm)
-		feedback.POST("/:id/multi-response", h.SubmitMultiServiceFeedback)
-		feedback.GET("/:id/items", h.GetFeedbackItems)
-	}
+	mux.HandleFunc("GET /feedback/{id}", h.GetFeedbackForm)
+	mux.HandleFunc("POST /feedback/{id}/multi-response", h.SubmitMultiServiceFeedback)
+	mux.HandleFunc("GET /feedback/{id}/items", h.GetFeedbackItems)
 
-	return r
+	return mux
 }

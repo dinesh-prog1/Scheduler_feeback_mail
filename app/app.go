@@ -36,6 +36,12 @@ func New(cfg *config.Config, db *sql.DB) *App {
 
 	s := scheduler.NewWithConfig(repo, m, cfg.BaseURL)
 
+	// Link scheduler to handler for cancellation support
+	handler.SetScheduler(s)
+
+	// Set timezone for handler (for time conversions)
+	handler.SetTimezone(cfg.Timezone)
+
 	return &App{
 		Handler:     handler,
 		AuthService: authService,

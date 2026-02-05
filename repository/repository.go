@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"schedulaer_employee/models"
@@ -72,23 +73,46 @@ func (r *Repository) GetDueFollowupSchedules(ctx context.Context) ([]models.Foll
 
 // CreateFeedbackRequest inserts a feedback request
 func (r *Repository) CreateFeedbackRequest(ctx context.Context, fr *models.FeedbackRequest) (int, error) {
-	q := `INSERT INTO feedback_requests (company_id, feedback_type, scheduled_at, mail_sent, service_name) VALUES ($1,$2,$3,$4,$5) RETURNING id`
+	q := `
+	INSERT INTO feedback_requests (
+		company_id,
+		feedback_type,
+		scheduled_at,
+		mail_sent,
+		service_name,
+		followup_schedule_id,
+		status
+	)
+	VALUES ($1,$2,$3,false,$4,$5,'pending')
+	RETURNING id
+	`
+
 	var id int
-	err := r.db.QueryRowContext(ctx, q, fr.CompanyID, fr.FeedbackType, fr.ScheduledAt, fr.MailSent, fr.ServiceName).Scan(&id)
+	err := r.db.QueryRowContext(
+		ctx,
+		q,
+		fr.CompanyID,
+		fr.FeedbackType,
+		fr.ScheduledAt,
+		fr.ServiceName,
+		fr.FollowupScheduleID,
+	).Scan(&id)
+
 	return id, err
 }
 
 // GetPendingForProcessing selects pending feedback requests using FOR UPDATE SKIP LOCKED to avoid duplicates
 func (r *Repository) GetPendingForProcessing(ctx context.Context) ([]models.FeedbackRequest, error) {
 	q := `
-    SELECT id, company_id, feedback_type, service_name, scheduled_at, mail_sent,
-           mail_sent_at, response_received, response_at
-    FROM feedback_requests
-    WHERE mail_sent = false
-      AND scheduled_at <= NOW()
-    ORDER BY id
-    LIMIT 50
-    `
+	SELECT id, company_id, feedback_type, service_name,
+	       scheduled_at, followup_schedule_id
+	FROM feedback_requests
+	WHERE status = 'pending'
+	  AND mail_sent = false
+	ORDER BY scheduled_at
+	LIMIT 50
+	`
+
 	rows, err := r.db.QueryContext(ctx, q)
 	if err != nil {
 		return nil, err
@@ -98,23 +122,19 @@ func (r *Repository) GetPendingForProcessing(ctx context.Context) ([]models.Feed
 	var res []models.FeedbackRequest
 	for rows.Next() {
 		var fr models.FeedbackRequest
-		err := rows.Scan(
+		if err := rows.Scan(
 			&fr.ID,
 			&fr.CompanyID,
 			&fr.FeedbackType,
 			&fr.ServiceName,
 			&fr.ScheduledAt,
-			&fr.MailSent,
-			&fr.MailSentAt,
-			&fr.ResponseReceived,
-			&fr.ResponseAt,
-		)
-		if err != nil {
+			&fr.FollowupScheduleID,
+		); err != nil {
 			return nil, err
 		}
 		res = append(res, fr)
 	}
-	return res, rows.Err()
+	return res, nil
 }
 
 // GetPendingByCompany returns pending (not responded) feedback requests for a company.
@@ -187,15 +207,25 @@ func (r *Repository) GetPendingByCompany(ctx context.Context, companyID int) ([]
 
 // MarkMailSent updates a feedback_request as sent if not already sent
 func (r *Repository) MarkMailSent(ctx context.Context, id int, sentAt time.Time) error {
-	q := `UPDATE feedback_requests SET mail_sent = true, mail_sent_at = $2 WHERE id = $1 AND mail_sent = false`
+	q := `
+	UPDATE feedback_requests
+	SET mail_sent = true,
+	    mail_sent_at = $2,
+	    status = 'sent'
+	WHERE id = $1
+	  AND status = 'pending'
+	`
+
 	res, err := r.db.ExecContext(ctx, q, id, sentAt)
 	if err != nil {
 		return err
 	}
+
 	n, _ := res.RowsAffected()
 	if n == 0 {
-		return errors.New("already sent or not found")
+		return errors.New("feedback already sent or cancelled")
 	}
+
 	return nil
 }
 
@@ -479,4 +509,96 @@ func (r *Repository) GetFeedbackResponses(ctx context.Context, service string) (
 		res = append(res, row)
 	}
 	return res, rows.Err()
+}
+
+func (r *Repository) CancelPendingFeedbackByFollowupTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	followupID int,
+) (int64, error) {
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE feedback_requests
+		SET status = 'cancelled'
+		WHERE followup_schedule_id = $1
+		  AND status = 'pending'
+	`, followupID)
+
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+func (r *Repository) DeactivateFollowupTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	followupID int,
+) (int64, error) {
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE followup_schedules
+		SET active = false
+		WHERE id = $1
+	`, followupID)
+
+	if err != nil {
+		return 0, err
+	}
+
+	return res.RowsAffected()
+}
+
+func (r *Repository) SetFollowupActive(
+	ctx context.Context,
+	followupID int,
+	active bool,
+) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE followup_schedules
+		SET active = $2
+		WHERE id = $1
+	`, followupID, active)
+
+	return err
+}
+func (r *Repository) PauseFollowupTx(
+	ctx context.Context,
+	followupID int,
+) error {
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// 1️⃣ Deactivate followup
+	affected, err := r.DeactivateFollowupTx(ctx, tx, followupID)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return fmt.Errorf("followup %d not found", followupID)
+	}
+
+	// 2️⃣ Cancel all pending feedback requests for this followup
+	cancelled, err := r.CancelPendingFeedbackByFollowupTx(ctx, tx, followupID)
+	if err != nil {
+		return err
+	}
+
+	// 3️⃣ Commit transaction
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	log.Printf(
+		"[Repository] Followup %d paused, %d pending feedback requests cancelled",
+		followupID,
+		cancelled,
+	)
+
+	return nil
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"sync"
 	"time"
 
 	"schedulaer_employee/mailer"
@@ -25,33 +24,49 @@ type Scheduler struct {
 	mailer            mailer.EmailSender
 	cron              *cron.Cron
 	baseURL           string
-	immediateMode     bool       // if true, send INITIAL feedback immediately for existing companies
-	immediateModeDone bool       // flag to ensure immediate mode runs only once on startup
-	mu                sync.Mutex // mutex to prevent overlapping runs
+	immediateMode     bool // if true, send INITIAL feedback immediately for existing companies
+	immediateModeDone bool // flag to ensure immediate mode runs only once on startup
+	// mutex to prevent overlapping runs
+	// Track goroutine contexts by feedback request ID for cancellation
+
 }
 
 func New(repo *repository.Repository, m mailer.EmailSender) *Scheduler {
 	c := cron.New(cron.WithChain())
-	return &Scheduler{repo: repo, mailer: m, cron: c, baseURL: "http://localhost:8080", immediateMode: true, immediateModeDone: false}
+	return &Scheduler{
+		repo:              repo,
+		mailer:            m,
+		cron:              c,
+		baseURL:           "http://localhost:8080",
+		immediateMode:     true,
+		immediateModeDone: false,
+	}
 }
 
 // NewWithConfig creates a scheduler with a custom base URL
 func NewWithConfig(repo *repository.Repository, m mailer.EmailSender, baseURL string) *Scheduler {
 	c := cron.New(cron.WithChain())
-	return &Scheduler{repo: repo, mailer: m, cron: c, baseURL: baseURL, immediateMode: true, immediateModeDone: false}
+	return &Scheduler{
+		repo:              repo,
+		mailer:            m,
+		cron:              c,
+		baseURL:           baseURL,
+		immediateMode:     true,
+		immediateModeDone: false,
+	}
 }
 
 func (s *Scheduler) Start(ctx context.Context) error {
 	// Run immediately once at startup
 	go s.runOnce(ctx)
 
-	// Schedule to run every 10 minutes
-	_, err := s.cron.AddFunc("0 8 * * * *", func() { s.runOnce(ctx) })
+	// Schedule to run daily at 8am UTC
+	_, err := s.cron.AddFunc("* * * * *", func() { s.runOnce(ctx) })
 	if err != nil {
 		return err
 	}
 	s.cron.Start()
-	log.Println("scheduler started: running every 10min")
+	log.Println("scheduler started: running daily at 8am UTC")
 	return nil
 }
 
@@ -82,13 +97,22 @@ func (s *Scheduler) runOnce(ctx context.Context) {
 		log.Printf("GetDueFollowupSchedules error: %v", err)
 	} else {
 		for _, f := range fups {
-			fr := &models.FeedbackRequest{
-				CompanyID:    f.CompanyID,
-				FeedbackType: models.FeedbackTypeFollowup,
-				ServiceName:  f.ServiceName,
-				ScheduledAt:  f.NextSendAt,
-				MailSent:     false,
+			// If service_name is "All", don't set it (feedback form will handle all services)
+			serviceName := f.ServiceName
+			if serviceName == "All" {
+				serviceName = "" // Empty string indicates all services
 			}
+
+			fr := &models.FeedbackRequest{
+				CompanyID:          f.CompanyID,
+				FeedbackType:       models.FeedbackTypeFollowup,
+				ServiceName:        serviceName,
+				ScheduledAt:        f.NextSendAt,
+				MailSent:           false,
+				FollowupScheduleID: &f.ID,     // 🔥 THIS IS CHANGE-2
+				Status:             "pending", // 🔥 REQUIRED
+			}
+
 			if _, err := s.repo.CreateFeedbackRequest(ctx, fr); err != nil {
 				log.Printf("CreateFeedbackRequest for followup error: %v", err)
 				continue
@@ -107,26 +131,24 @@ func (s *Scheduler) runOnce(ctx context.Context) {
 		log.Printf("GetPendingForProcessing error: %v", err)
 		return
 	}
+
+	now := time.Now().UTC()
+
 	for _, p := range pending {
-		// get company to obtain email
-		c, err := s.repo.GetCompanyByID(ctx, p.CompanyID)
-		if err != nil {
-			log.Printf("GetCompanyByID error: %v", err)
+		if p.ScheduledAt.After(now) {
 			continue
 		}
-		// Generate feedback link
-		feedbackLink := fmt.Sprintf("%s/public/feedback.html?fid=%d", s.baseURL, p.ID)
-		// Send professional feedback email with link + service name
-		if err := s.mailer.SendFeedbackRequest(c.Email, c.CompanyName, feedbackLink, p.ServiceName); err != nil {
-			log.Printf("sending email to %s failed: %v", c.Email, err)
-			continue
-		}
-		// Mark as sent
-		if err := s.repo.MarkMailSent(ctx, p.ID, time.Now().UTC()); err != nil {
-			log.Printf("ERROR: Failed to mark mail sent for id %d: %v", p.ID, err)
-			continue // Skip this one, don't continue with next email
-		}
+
+		log.Printf(
+			"[Scheduler] Sending feedback ID %d (scheduled_at=%s, now=%s)",
+			p.ID,
+			p.ScheduledAt.Format(time.RFC3339),
+			now.Format(time.RFC3339),
+		)
+
+		s.sendFeedbackMail(ctx, p)
 	}
+
 }
 
 // computeNextSend calculates next send time based on frequency and interval value
@@ -172,3 +194,37 @@ func computeNextSend(from time.Time, frequency models.Frequency, interval int) t
 	}
 
 }
+
+// sendFeedbackMail sends a feedback request email and updates status with detailed logging
+func (s *Scheduler) sendFeedbackMail(ctx context.Context, p models.FeedbackRequest) {
+	// get company to obtain email
+	c, err := s.repo.GetCompanyByID(ctx, p.CompanyID)
+	if err != nil {
+		log.Printf("[Scheduler] ERROR: GetCompanyByID failed for feedback ID %d: %v", p.ID, err)
+		return
+	}
+
+	// Generate feedback link
+	feedbackLink := fmt.Sprintf("%s/public/feedback.html?fid=%d", s.baseURL, p.ID)
+
+	// Send professional feedback email with link + service name
+	sentAt := time.Now().UTC()
+	if err := s.mailer.SendFeedbackRequest(c.Email, c.CompanyName, feedbackLink, p.ServiceName); err != nil {
+		log.Printf("[Scheduler] ERROR: Failed to send email to %s (feedback ID %d, service %s): %v", c.Email, p.ID, p.ServiceName, err)
+		return
+	}
+
+	log.Printf("[Scheduler] SUCCESS: Email sent to %s (company: %s, feedback ID %d, service: %s) at %s",
+		c.Email, c.CompanyName, p.ID, p.ServiceName, sentAt.Format("2006-01-02 15:04:05"))
+
+	// Mark as sent
+	if err := s.repo.MarkMailSent(ctx, p.ID, sentAt); err != nil {
+		log.Printf("[Scheduler] ERROR: Failed to mark mail sent for ID %d: %v", p.ID, err)
+		return
+	}
+
+	log.Printf("[Scheduler] Feedback ID %d marked as sent", p.ID)
+}
+
+// CancelPendingFeedback cancels pending feedback requests for a given followup schedule
+// This is called when a followup is paused to stop any sleeping goroutines

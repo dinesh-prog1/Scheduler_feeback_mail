@@ -18,6 +18,7 @@ var validServices = map[string]bool{
 }
 
 type Service interface {
+	ResumeFollowup(ctx context.Context, id int) error
 	PauseFollowup(ctx context.Context, id int) error
 	GetResponses(ctx context.Context) ([]models.FeedbackRequest, error)
 	GetResponsesPaginated(ctx context.Context, limit, offset int) ([]models.FeedbackRequest, error)
@@ -38,8 +39,15 @@ func NewService(repo *repository.Repository) Service {
 	return &service{repo: repo}
 }
 
-func (s *service) PauseFollowup(ctx context.Context, id int) error {
-	return s.repo.UpdateFollowupActive(ctx, id, false)
+func (s *service) PauseFollowup(ctx context.Context, followupID int) error {
+	if followupID <= 0 {
+		return fmt.Errorf("invalid followup id")
+	}
+
+	// Business rule:
+	// 1) Deactivate followup
+	// 2) Cancel all pending feedback requests created by this followup
+	return s.repo.PauseFollowupTx(ctx, followupID)
 }
 
 func (s *service) GetResponses(ctx context.Context) ([]models.FeedbackRequest, error) {
@@ -70,8 +78,9 @@ func (s *service) CreateFollowupSchedule(
 	if f.ServiceName == "" {
 		return 0, fmt.Errorf("service name is required")
 	}
-	if !validServices[f.ServiceName] {
-		return 0, fmt.Errorf("invalid service: %s (must be WhatsApp, Punch, CompanyFeed, or Payroll)", f.ServiceName)
+	// Allow "All" or specific services
+	if f.ServiceName != "All" && !validServices[f.ServiceName] {
+		return 0, fmt.Errorf("invalid service: %s (must be WhatsApp, Punch, CompanyFeed, Payroll, or All)", f.ServiceName)
 	}
 
 	return s.repo.CreateFollowupSchedule(ctx, f)
@@ -159,4 +168,14 @@ func (s *service) GetFeedbackItems(ctx context.Context, fid int) ([]models.Feedb
 
 	// 2️⃣ Get all pending service feedbacks for that company
 	return s.repo.GetPendingByCompany(ctx, fr.CompanyID)
+}
+
+func (s *service) ResumeFollowup(ctx context.Context, id int) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid followup id")
+	}
+
+	// Business rule:
+	// Resume means enabling future schedules only
+	return s.repo.SetFollowupActive(ctx, id, true)
 }

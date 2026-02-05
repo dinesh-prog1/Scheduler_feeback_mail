@@ -1,6 +1,8 @@
 package models
 
-import "time"
+import (
+	"time"
+)
 
 // FeedbackType defines the stage of feedback request
 type FeedbackType string
@@ -36,15 +38,20 @@ type Company struct {
 }
 
 type FeedbackRequest struct {
-	ID               int          `db:"id" json:"id"`
-	CompanyID        int          `db:"company_id" json:"company_id"`
-	FeedbackType     FeedbackType `db:"feedback_type" json:"feedback_type"`
-	ServiceName      string       `db:"service_name" json:"service_name"`
-	ScheduledAt      time.Time    `db:"scheduled_at" json:"scheduled_at"`
-	MailSent         bool         `db:"mail_sent" json:"mail_sent"`
-	MailSentAt       *time.Time   `db:"mail_sent_at" json:"mail_sent_at"`
-	ResponseReceived bool         `db:"response_received" json:"response_received"`
-	ResponseAt       *time.Time   `db:"response_at" json:"response_at"`
+	ID           int
+	CompanyID    int
+	FeedbackType FeedbackType
+	ServiceName  string
+	ScheduledAt  time.Time
+
+	MailSent   bool
+	MailSentAt *time.Time
+
+	Status             string // pending | sent | cancelled
+	FollowupScheduleID *int   // NULL for INITIAL
+
+	ResponseReceived bool
+	ResponseAt       *time.Time
 }
 
 type FeedbackResponse struct {

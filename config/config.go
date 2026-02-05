@@ -19,6 +19,7 @@ type Config struct {
 	FromEmail string
 	JWTSecret string
 	BaseURL   string
+	Timezone  string // IANA timezone (e.g., "Asia/Kolkata" for IST)
 }
 
 // Load reads configuration from environment variables (optionally from .env)
@@ -38,6 +39,7 @@ func Load() *Config {
 		FromEmail: os.Getenv("FROM_EMAIL"),
 		JWTSecret: os.Getenv("JWT_SECRET"),
 		BaseURL:   os.Getenv("BASE_URL"),
+		Timezone:  os.Getenv("TIMEZONE"), // e.g., "Asia/Kolkata"
 	}
 
 	// Validate required configuration
@@ -83,6 +85,9 @@ func (c *Config) validate() error {
 	}
 	if c.BaseURL == "" {
 		c.BaseURL = "http://localhost:" + c.HTTPPort
+	}
+	if c.Timezone == "" {
+		c.Timezone = "UTC" // Default to UTC
 	}
 	return nil
 }

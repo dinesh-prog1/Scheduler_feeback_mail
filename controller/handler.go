@@ -7,11 +7,14 @@ import (
 
 	"schedulaer_employee/auth"
 	"schedulaer_employee/models"
+	"schedulaer_employee/scheduler"
 )
 
 type Handler struct {
 	service     Service
 	authService auth.TokenService
+	scheduler   *scheduler.Scheduler
+	timezone    string // IANA timezone (e.g., "Asia/Kolkata")
 	rateLimiter map[string][]time.Time
 	rateMutex   sync.Mutex
 }
@@ -33,8 +36,20 @@ func New(svc Service, authService auth.TokenService) *Handler {
 	return &Handler{
 		service:     svc,
 		authService: authService,
+		scheduler:   nil, // Will be set later
+		timezone:    "UTC",
 		rateLimiter: make(map[string][]time.Time),
 	}
+}
+
+// SetScheduler sets the scheduler instance for cancellation support
+func (h *Handler) SetScheduler(sched *scheduler.Scheduler) {
+	h.scheduler = sched
+}
+
+// SetTimezone sets the timezone for time conversions
+func (h *Handler) SetTimezone(tz string) {
+	h.timezone = tz
 }
 
 // checkRateLimit allows max 20 requests per minute per IP
